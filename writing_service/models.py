@@ -30,6 +30,23 @@ class WritingTask2(models.Model):
         managed = False
 
 
+class WritingManagedTest(models.Model):
+    """Lifecycle record for tests authored by the writing admin module."""
+    test_id = models.BigAutoField(primary_key=True)
+    status = models.CharField(max_length=16)
+    task1_prompt = models.TextField(blank=True, default='')
+    task1_image_path = models.TextField(blank=True, default='')
+    task1_chart_data = models.JSONField(null=True, blank=True)
+    task2_prompt = models.TextField(blank=True, default='')
+    created_at = models.DateTimeField()
+    updated_at = models.DateTimeField()
+    published_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        db_table = 'writing_test_management'
+        managed = False
+
+
 class _UUIDDatabaseDefault(Func):
     function = 'gen_random_uuid'
     template = '%(function)s()'

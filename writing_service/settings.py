@@ -10,8 +10,10 @@ if env_file.exists():
             os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
 
 SECRET_KEY = os.getenv('DJANGO_SECRET_KEY', 'writing-development-key')
-DEBUG = False
+DEBUG = os.getenv('DEBUG', 'false').lower() == 'true'
 ALLOWED_HOSTS = ['127.0.0.1', 'localhost', '*']
+WRITING_DEV_ADMIN_ENABLED = os.getenv('WRITING_DEV_ADMIN_ENABLED', 'false').lower() == 'true'
+WRITING_DEV_ADMIN_TOKEN = os.getenv('WRITING_DEV_ADMIN_TOKEN', '')
 ROOT_URLCONF = 'writing_service.urls'
 INSTALLED_APPS = ['writing_service.apps.WritingServiceConfig']
 MIDDLEWARE = []

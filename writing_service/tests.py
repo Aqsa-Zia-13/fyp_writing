@@ -18,6 +18,7 @@ from django.core import signing
 from django.test import RequestFactory
 
 from writing_service import scoring, views
+from writing_service import test_generation
 from writing_service.models import (
     WritingResponse1, WritingResponse2, WritingScore1, WritingScore2,
     WritingTask1, WritingTask2,
@@ -90,6 +91,24 @@ class ScoringValidationTests(unittest.TestCase):
                 patch('writing_service.scoring.urlopen', side_effect=URLError('provider unavailable')):
             with self.assertRaisesRegex(scoring.ScoringError, 'temporarily unavailable'):
                 scoring.evaluate_response(2, 'Discuss both views.', 'A response.')
+
+
+class TestGenerationValidationTests(unittest.TestCase):
+    def test_task1_data_is_validated_before_chart_rendering(self):
+        chart = {'prompt': 'Describe the chart.', 'chart_type': 'bar', 'title': 'Visitors',
+                 'labels': ['A', 'B'], 'series': [{'name': '2025', 'values': [10, 20]}]}
+        with patch('writing_service.test_generation._gemini_json', return_value=chart) as call:
+            self.assertEqual(test_generation.generate_task1(), chart)
+        self.assertIn('bar chart', call.call_args.args[0])
+        invalid = {**chart, 'series': [{'name': '2025', 'values': [10]}]}
+        with patch('writing_service.test_generation._gemini_json', return_value=invalid):
+            with self.assertRaises(scoring.ScoringError):
+                test_generation.generate_task1()
+
+    def test_task2_rejects_unknown_question_type(self):
+        with patch('writing_service.test_generation._gemini_json', return_value={'prompt': 'Essay question', 'question_type': 'other'}):
+            with self.assertRaises(scoring.ScoringError):
+                test_generation.generate_task2()
 
 
 class ScorePersistenceTests(unittest.TestCase):
@@ -204,11 +223,19 @@ class SubmitResponseTests(unittest.TestCase):
         self.assertEqual(response.status_code, 401)
         context.assert_not_called()
 
+    def test_authoring_endpoints_require_gateway_admin_role(self):
+        request = self.factory.get('/api/admin/tests/', HTTP_X_INTERNAL_TOKEN='writing-test-token', HTTP_X_USER_ID=TEST_USER_ID, HTTP_X_USER_ROLE='student')
+        with patch('writing_service.views.user_database_context') as context:
+            response = views.managed_tests(request)
+        self.assertEqual(response.status_code, 403)
+        context.assert_not_called()
+
     def test_available_tests_are_read_from_both_prompt_tables(self):
         one, two = MagicMock(), MagicMock()
         one.objects.filter.return_value.values_list.return_value = [(9, 1), (10, 2)]
         two.objects.filter.return_value.values_list.return_value = [(11, 1), (12, 3)]
-        with patch.dict(views.TASK_MODELS, {1: one, 2: two}), patch('writing_service.views.user_database_context', return_value=nullcontext()):
+        db_cursor = MagicMock(); db_cursor.__enter__.return_value.fetchall.return_value = []
+        with patch.dict(views.TASK_MODELS, {1: one, 2: two}), patch('writing_service.views.user_database_context', return_value=nullcontext()), patch('writing_service.views.connection.cursor', return_value=db_cursor):
             response = views.available_tests(self.factory.get('/api/tests/', **self.identity))
         self.assertEqual(json.loads(response.content)['tests'], [
             {'test_number': 1, 'task1': True, 'task2': True},
@@ -219,7 +246,8 @@ class SubmitResponseTests(unittest.TestCase):
     def test_selected_test_returns_its_task_prompt(self):
         model = MagicMock()
         model.objects.filter.return_value.filter.return_value.values_list.return_value.first.return_value = (5, 'Describe chart B', 5)
-        with patch.dict(views.TASK_MODELS, {1: model}), patch('writing_service.views.user_database_context', return_value=nullcontext()):
+        db_cursor = MagicMock(); db_cursor.__enter__.return_value.fetchone.return_value = None
+        with patch.dict(views.TASK_MODELS, {1: model}), patch('writing_service.views.user_database_context', return_value=nullcontext()), patch('writing_service.views.connection.cursor', return_value=db_cursor):
             response = views.task_detail(self.factory.get('/api/tasks/1/?test_number=5', **self.identity), 1)
         self.assertEqual(json.loads(response.content)['prompt'], 'Describe chart B')
 
@@ -279,8 +307,9 @@ class SubmitResponseTests(unittest.TestCase):
         model = MagicMock()
         queryset = model.objects.filter.return_value
         queryset.values_list.return_value = [(1, 'Describe chart A', 1), (5, 'Describe chart B', 5)]
+        db_cursor = MagicMock(); db_cursor.__enter__.return_value.fetchone.return_value = None
         with patch.dict(views.TASK_MODELS, {1: model}), patch('writing_service.views.user_database_context', return_value=nullcontext()), \
-                patch('writing_service.views.random.choice', return_value=(5, 'Describe chart B', 5)):
+                patch('writing_service.views.random.choice', return_value=(5, 'Describe chart B', 5)), patch('writing_service.views.connection.cursor', return_value=db_cursor):
             result = views.task_detail(self.factory.get('/api/tasks/1/?seen=1', **self.identity), 1)
         body = json.loads(result.content)
         self.assertEqual(body['test_id'], 5)

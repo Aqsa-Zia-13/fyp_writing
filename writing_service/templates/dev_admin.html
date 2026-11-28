@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Writing tests · Local development</title>
+  <style>
+    :root{font:16px/1.5 system-ui,sans-serif;color:#172033;background:#f3f5f8}body{margin:0}main{max-width:1050px;margin:32px auto;padding:0 20px}header,.panel{background:white;border:1px solid #dce2eb;border-radius:12px;padding:20px;margin-bottom:16px}h1{font-size:1.6rem;margin:0 0 4px}h2{font-size:1.15rem;margin:0 0 10px}.muted{color:#586579}.warning{color:#7c4800}.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}button{border:0;border-radius:7px;padding:9px 14px;background:#174c8c;color:white;font-weight:600;cursor:pointer}button.secondary{background:#e7edf5;color:#183452}button:disabled{opacity:.55;cursor:wait}input,textarea{font:inherit;border:1px solid #bbc5d2;border-radius:7px;padding:9px}input{min-width:260px}textarea{box-sizing:border-box;width:100%;min-height:170px;resize:vertical}#tests{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}.test{background:#eff3f8;color:#172033}.test[aria-current=true]{background:#174c8c;color:white}.grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}img{max-width:100%;max-height:300px;display:block;margin:12px auto;border:1px solid #dce2eb;background:white}.hidden{display:none}#message{min-height:1.5em}.status{font-weight:700;text-transform:capitalize}@media(max-width:700px){.grid{grid-template-columns:1fr}}
+  </style>
+</head>
+<body><main>
+  <header><h1>IELTS Writing test management</h1><div class="warning">Temporary development access. Available only on localhost with DEBUG and WRITING_DEV_ADMIN_ENABLED enabled. Production admin authorization is separate.</div></header>
+  <section id="login" class="panel"><h2>Local development access</h2><form id="loginForm" class="row"><input id="token" type="password" autocomplete="current-password" placeholder="Development admin token" required><button>Sign in</button></form></section>
+  <section id="workspace" class="hidden">
+    <div class="panel"><div class="row"><button id="create">Create new test</button><button id="refresh" class="secondary">Refresh list</button><button id="logout" class="secondary">Sign out</button><span id="message" role="status" class="muted"></span></div><div id="tests" aria-label="Managed tests"></div></div>
+    <section id="editor" class="panel hidden">
+      <div class="row"><h2 id="heading"></h2><span id="status" class="status"></span></div>
+      <div class="grid"><div><h2>Task 1</h2><textarea id="task1" aria-label="Task 1 prompt"></textarea><img id="chart" alt="Task 1 chart"></div><div><h2>Task 2</h2><textarea id="task2" aria-label="Task 2 prompt"></textarea></div></div>
+      <div class="row"><button id="save">Save draft</button><button id="regen1" class="secondary">Regenerate Task 1</button><button id="regen2" class="secondary">Regenerate Task 2</button><button id="publish">Publish test</button></div>
+    </section>
+  </section>
+</main>
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  let tests = [], selected = null, busy = false;
+  const say = text => { $('message').textContent = text; };
+  async function api(path, method='GET', body) {
+    const response = await fetch(path, {method, credentials:'same-origin', headers:body ? {'Content-Type':'application/json'} : {}, body:body ? JSON.stringify(body) : undefined});
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.detail || `Request failed (${response.status})`);
+    return data;
+  }
+  function setBusy(on, message) { busy=on; document.querySelectorAll('button').forEach(button => button.disabled=on); if(message) say(message); }
+  function show(test) {
+    selected=test; $('editor').classList.remove('hidden'); $('heading').textContent=`Test ${test.test_id}`; $('status').textContent=test.status;
+    $('task1').value=test.task1_prompt || ''; $('task2').value=test.task2_prompt || '';
+    $('chart').src=test.task1_image_path ? `/api/task-images/${encodeURIComponent(test.task1_image_path)}/` : ''; $('chart').classList.toggle('hidden', !test.task1_image_path);
+    const editable=test.status !== 'published'; $('task1').readOnly=!editable; $('task2').readOnly=!editable;
+    ['save','regen1','regen2','publish'].forEach(id => $(id).classList.toggle('hidden',!editable)); $('publish').disabled=test.status !== 'created';
+    document.querySelectorAll('.test').forEach(button => button.setAttribute('aria-current', String(button.dataset.id===String(test.test_id))));
+  }
+  async function refresh(preferred=selected?.test_id) {
+    const data=await api('/api/admin/tests/'); tests=data.tests || []; $('tests').replaceChildren();
+    tests.forEach(test => {const button=document.createElement('button');button.className='test';button.dataset.id=test.test_id;button.textContent=`Test ${test.test_id} · ${test.status}`;button.onclick=()=>show(test);$('tests').append(button);});
+    const current=tests.find(test=>String(test.test_id)===String(preferred)); if(current) show(current); else if(!tests.length) $('editor').classList.add('hidden');
+  }
+  async function run(message, task) {if(busy)return;setBusy(true,message);try{await task();await refresh();say('Saved.');}catch(error){say(error.message);}finally{setBusy(false);}}
+  $('loginForm').onsubmit=async event=>{event.preventDefault();setBusy(true,'Checking local admin access…');try{await api('/api/dev-admin/login/','POST',{token:$('token').value});$('token').value='';$('login').classList.add('hidden');$('workspace').classList.remove('hidden');await refresh();say('Connected to the live writing database.');}catch(error){say(error.message);}finally{setBusy(false);}};
+  $('create').onclick=()=>run('Generating Task 1 and Task 2 with Gemini…',async()=>{const test=await api('/api/admin/tests/create/','POST',{});selected=test;});
+  $('refresh').onclick=()=>run('Loading saved tests…',()=>refresh());
+  $('save').onclick=()=>run('Saving draft…',async()=>{await api(`/api/admin/tests/${selected.test_id}/save/`,'POST',{task1_prompt:$('task1').value,task2_prompt:$('task2').value});});
+  $('regen1').onclick=()=>run('Regenerating Task 1…',async()=>{await api(`/api/admin/tests/${selected.test_id}/retry/`,'POST',{task_number:1});});
+  $('regen2').onclick=()=>run('Regenerating Task 2…',async()=>{await api(`/api/admin/tests/${selected.test_id}/retry/`,'POST',{task_number:2});});
+  $('publish').onclick=()=>run('Publishing test…',async()=>{await api(`/api/admin/tests/${selected.test_id}/publish/`,'POST',{});});
+  $('logout').onclick=async()=>{try{await api('/api/dev-admin/logout/','POST',{});}finally{location.reload();}};
+  $('chart').onerror=()=>say('Could not load the Task 1 image.');
+})();
+</script></body></html>

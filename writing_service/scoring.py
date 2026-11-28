@@ -154,3 +154,29 @@ def evaluate_response(task_number, task_prompt, response):
     except (KeyError, IndexError, TypeError, AttributeError) as error:
         raise ScoringError('The writing scoring service returned an incomplete result.') from error
     return validate_evaluation(text)
+
+
+def _gemini_json(prompt, schema):
+    """Call the configured Gemini model for validated structured JSON output."""
+    api_key = os.environ.get('GEMINI_API_KEY')
+    if not api_key:
+        raise ScoringError('Writing generation is not configured. Set GEMINI_API_KEY for fyp_writing.')
+    body = {'contents': [{'role': 'user', 'parts': [{'text': prompt}]}],
+            'generationConfig': {'responseMimeType': 'application/json', 'responseSchema': schema}}
+    request = Request(f'https://generativelanguage.googleapis.com/v1beta/models/{MODEL_ID}:generateContent',
+                      data=json.dumps(body).encode(), headers={'Content-Type': 'application/json', 'x-goog-api-key': api_key}, method='POST')
+    try:
+        with urlopen(request, timeout=55) as result:
+            data = json.loads(result.read().decode())
+        text = ''.join(part.get('text', '') for part in data['candidates'][0]['content']['parts'])
+        value = json.loads(text)
+        if not isinstance(value, dict):
+            raise ValueError('Expected object')
+        for key in schema['required']:
+            if key not in value:
+                raise ValueError('Missing field')
+        return value
+    except (HTTPError, URLError, TimeoutError, OSError) as error:
+        raise ScoringError('The writing generation service is temporarily unavailable. Please retry.') from error
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError) as error:
+        raise ScoringError('Gemini returned an invalid test format. Please retry generation.') from error

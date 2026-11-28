@@ -18,6 +18,20 @@ For database-side protection, run `sql/writing_rls.sql` in Supabase. It enables 
 
 Task 1 images are resolved as `data/test{test_id}.{extension}`. The service checks the actual `.jpg`, `.jpeg`, `.png`, and `.webp` files and returns no image when one is missing. Image requests also pass through `fyp_root`.
 
+## Admin test creation and publishing
+
+Apply `sql/writing_test_management.sql` to Supabase before enabling the authoring module. The migration adds `writing_test_management` and an RLS policy for the authenticated database role. Browser calls must use `fyp_root`; its existing `IsAdminRole` guard applies to every `/api/writing/admin/` route. The modular React component is `WritingTestAdmin` and is mounted at `/writing/admin` for reuse in the admin dashboard. No admin login is added here.
+
+Endpoints (all through `/api/writing/` at the gateway):
+
+* `GET admin/tests/` returns `{ "tests": [...] }` including drafts and lifecycle timestamps.
+* `POST admin/tests/create/` creates a durable `thinking` record, generates both task prompts and chart data with the configured Gemini model, writes a chart SVG under `data/`, then returns the `created` record. If generation fails the record remains `thinking`; retry with `POST admin/tests/{test_id}/retry/` and `{ "task_number": 0 }` regenerates both tasks or `1`/`2` for one task.
+* `POST admin/tests/{test_id}/save/` accepts `{ "task1_prompt": "...", "task2_prompt": "..." }`.
+* `POST admin/tests/{test_id}/task1/` or `/task2/` accepts `{ "prompt": "..." }` for a single prompt edit.
+* `POST admin/tests/{test_id}/publish/` accepts `{}` and returns the published record. The server validates both prompts and the image file; repeated or invalid transitions return a conflict/validation error.
+
+Only `published` managed records are added to the existing student test list. The task route serves both saved prompts and the matching generated SVG; submission rechecks the published prompt and then uses the existing response, scoring, and Gemini evaluation tables. The Gemini model defaults to `gemini-3.5-flash-lite`; set `GEMINI_API_KEY` on the writing service as for scoring.
+
 ## Scoring and score views
 
 Gemini receives the exact selected task text and submitted response. The existing evaluation prompt, four criterion keys, and validation rules are retained. Backend code calculates each task band from the four criteria, and returns the evaluation read back from the task-specific score table. Task 1 and Task 2 score views fetch saved results. The combined band uses `(Task 1 + 2 × Task 2) / 3`, rounded to the nearest half band with ties rounded up.
